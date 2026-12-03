@@ -1,0 +1,36 @@
+{
+  "LR": {
+    "file": "LR_none.joblib",
+    "treatment": "none",
+    "params": {
+      "C": 10
+    },
+    "threshold": 0.19503288453957693,
+    "score_type": "probability",
+    "cv_pr_auc": 0.4492
+  },
+  "SVM": {
+    "file": "SVM_smote.joblib",
+    "treatment": "smote",
+    "params": {
+      "C": 0.1,
+      "gamma": 0.01
+    },
+    "threshold": -0.33619974743027803,
+    "score_type": "SVM decision score",
+    "cv_pr_auc": 0.417
+  },
+  "RF": {
+    "file": "RF_none.joblib",
+    "treatment": "none",
+    "params": {
+      "n_estimators": 400,
+      "min_samples_leaf": 20,
+      "max_features": 0.3,
+      "max_depth": 16
+    },
+    "threshold": 0.2181151658672576,
+    "score_type": "probability",
+    "cv_pr_auc": 0.465
+  }
+}
