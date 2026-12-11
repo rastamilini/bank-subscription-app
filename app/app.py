@@ -15,7 +15,7 @@ from project import CATEGORICAL, NUMERIC, PROCESSED, RESULTS, FIGURES, features_
 from models import load_selected, scores, NAMES  # noqa: E402
 
 st.set_page_config(page_title="Term-Deposit Targeting", page_icon="🏦", layout="wide")
-MODEL_KEY = "RF"  # final model selected in notebook 04
+MODEL_KEY = "RF"  # final model: best on the locked test set (70:15:15 design)
 
 
 @st.cache_resource
@@ -103,23 +103,23 @@ with tab1:
         p = float(scores(model, row)[0])
         pct = 100 * np.searchsorted(ref_scores, p) / len(ref_scores)
         m1, m2, m3 = st.columns(3)
-        m1.metric("Probability of subscribing", f"{p:.1%}")
-        m2.metric("Recommendation", "Call" if p >= THR else "Low priority", help=f"Threshold {THR:.3f}, tuned to maximise F1")
+        m1.metric("Subscription score", f"{p:.2f}", help="Random-forest score from 0 to 1 (trained with class weights): higher means more likely to subscribe. It is a ranking score, not a calibrated probability.")
+        m2.metric("Recommendation", "Call" if p >= THR else "Low priority", help=f"Call when the score is at least {THR:.3f} (threshold chosen on the validation set to maximise F1)")
         m3.metric("Ranking among past clients", f"Top {max(100 - pct, 1):.0f}%")
         import matplotlib.pyplot as plt
         contrib = explain(row).head(8).rename(index=LABELS).iloc[::-1]
-        st.markdown("**Main factors behind this prediction** (SHAP: change in predicted probability)")
+        st.markdown("**Main factors behind this prediction** (SHAP: change in the score)")
         fig, ax = plt.subplots(figsize=(8, 3.4))
         ax.barh(contrib.index, contrib.values, color=["#1F6F8B" if v > 0 else "#B5651D" for v in contrib.values])
         ax.axvline(0, color="black", lw=0.8)
-        ax.set_xlabel("Raises (blue) or lowers (orange) the probability of subscribing")
+        ax.set_xlabel("Raises (blue) or lowers (orange) the subscription score")
         ax.spines[["top", "right"]].set_visible(False)
         plt.tight_layout()
         st.pyplot(fig)
 
 with tab2:
     st.write("Upload a CSV with the same columns as the UCI file (any `y` or `duration` column is ignored). "
-             "Clients are ranked by predicted probability so the campaign can call the most promising first.")
+             "Clients are ranked by subscription score so the campaign can call the most promising first.")
     up = st.file_uploader("Client list (CSV, comma or semicolon separated)", type="csv")
     if up is not None:
         df = pd.read_csv(up, sep=None, engine="python")
@@ -130,9 +130,9 @@ with tab2:
         if missing:
             st.error(f"Missing columns: {', '.join(missing)}")
         else:
-            df["probability"] = scores(model, df[CATEGORICAL + NUMERIC])
-            df["priority"] = np.where(df["probability"] >= THR, "Call", "Low priority")
-            df = df.sort_values("probability", ascending=False).reset_index(drop=True)
+            df["score"] = scores(model, df[CATEGORICAL + NUMERIC])
+            df["priority"] = np.where(df["score"] >= THR, "Call", "Low priority")
+            df = df.sort_values("score", ascending=False).reset_index(drop=True)
             share = st.slider("Share of the list the campaign can call", 5, 100, 20, 5)
             k = int(np.ceil(share / 100 * len(df)))
             st.metric("Clients to call", f"{k:,} of {len(df):,}")
@@ -144,7 +144,7 @@ with tab2:
 
 with tab3:
     tr = pd.read_csv(RESULTS / "test_results.csv")
-    st.subheader("Performance on the held-out test set (8,236 clients)")
+    st.subheader("Performance on the locked test set (15% of the data, 6,177 clients)")
     st.dataframe(tr[["Model", "PR-AUC", "ROC-AUC", "F1", "Precision", "Recall", "Capture@20%"]].round(3), width="stretch", hide_index=True)
     for f, cap in [("04_test_curves.png", "ROC, precision–recall and cumulative gains on the test set"),
                    ("05_shap_summary.png", "What drives the random forest's predictions (SHAP)"),
