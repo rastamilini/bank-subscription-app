@@ -1,154 +1,157 @@
-"""Term-deposit subscription prediction: Streamlit decision-support prototype.
+"""Term-deposit targeting tool: Streamlit prototype of the course project
+'Predictive Modelling of Bank Customer Term-Deposit Subscription Behaviour Using Machine Learning'
+(Wendwesen Endale and Andargachew Asfaw, Addis Ababa University, 2026)."""
+import io
 
-Run from the project folder:   python -m streamlit run app/app.py
-"""
-import sys
-from pathlib import Path
-
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import shap
 import streamlit as st
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-from project import CATEGORICAL, NUMERIC, PROCESSED, RESULTS, FIGURES, features_target  # noqa: E402
-from models import load_selected, scores, NAMES  # noqa: E402
+from bank_model import CATEGORICAL, ECON, INPUTS, LABELS, NAMES, ROOT, load, prepare, scores, top_percent
 
-st.set_page_config(page_title="Term-Deposit Targeting", page_icon="🏦", layout="wide")
-MODEL_KEY = "RF"  # final model: best on the locked test set (70:15:15 design)
+st.set_page_config(page_title='Term-Deposit Targeting', page_icon='📞', layout='wide')
+MODEL_KEY = 'RF'  # final model: best on the locked test set
 
 
 @st.cache_resource
-def get_model():
-    meta, models = load_selected()
-    return models[MODEL_KEY], meta[MODEL_KEY]
+def resources():
+    meta, models, ref = load()
+    ref_scores = np.sort(scores(models[MODEL_KEY], ref))
+    rf = models[MODEL_KEY]
+    explainer = shap.TreeExplainer(rf.named_steps['clf'])
+    return meta, models, ref, ref_scores, explainer
 
 
-@st.cache_data
-def reference():
-    train = pd.read_csv(PROCESSED / "train.csv")
-    X, y = features_target(train)
-    return X, y
-
-
-@st.cache_resource
-def explainer(_model):
-    import shap
-    return shap.TreeExplainer(_model.named_steps["clf"])
-
-
-model, meta = get_model()
-X_ref, y_ref = reference()
-ref_scores = np.sort(scores(model, X_ref))
-THR = meta["threshold"]
-LABELS = {"age": "Age (years)", "job": "Job", "marital": "Marital status", "education": "Education",
-          "default": "Credit in default?", "housing": "Housing loan?", "loan": "Personal loan?",
-          "contact": "Contact channel", "month": "Month of contact", "day_of_week": "Day of week",
-          "campaign": "Contacts in this campaign (incl. this one)", "previous": "Contacts in previous campaigns",
-          "poutcome": "Outcome of previous campaign", "pdays": "Days since last contact (previous campaign)",
-          "emp.var.rate": "Employment variation rate", "cons.price.idx": "Consumer price index",
-          "cons.conf.idx": "Consumer confidence index", "euribor3m": "3-month Euribor rate (%)",
-          "nr.employed": "Number of employees (thousands)",
-          "prev_contacted": "Contacted in a previous campaign"}
-
-
-def original(f):
-    for c in CATEGORICAL:
-        if f.startswith(c + "_"):
-            return c
-    return f
+meta, models, X_ref, REF_SCORES, EXPLAINER = resources()
+MODEL = models[MODEL_KEY]
+THR = meta[MODEL_KEY]['threshold']
 
 
 def explain(row: pd.DataFrame) -> pd.Series:
-    pre = model.named_steps["pre"]
-    z = pre.transform(row)
-    sv = explainer(model).shap_values(z)
+    """SHAP contributions of one client, summed over each original attribute's one-hot columns."""
+    pre = MODEL.named_steps['pre']
+    sv = EXPLAINER.shap_values(pre.transform(row[INPUTS]))
     sv = sv[:, :, 1] if np.ndim(sv) == 3 else (sv[1] if isinstance(sv, list) else sv)
-    s = pd.Series(sv[0], index=pre.get_feature_names_out())
-    return s.groupby(original).sum().sort_values(key=np.abs, ascending=False)
+    names = pre.get_feature_names_out()
+    orig = [next((c for c in CATEGORICAL if f.startswith(c + '_')), f) for f in names]
+    return pd.Series(sv[0], index=orig).groupby(level=0).sum()
 
 
-st.title("Term-deposit subscription: client targeting tool")
-st.caption(f"Model: {NAMES[MODEL_KEY]} trained on 32,940 past contacts (UCI Bank Marketing data). "
-           "Uses only information available before the call; call duration is not used.")
-tab1, tab2, tab3 = st.tabs(["Predict one client", "Rank a client list", "Model dashboard"])
+# ---------------------------------------------------------------- header and sidebar
+st.title('Term-deposit targeting tool')
+st.caption(f'Model: {NAMES[MODEL_KEY]} trained on {len(X_ref):,} past contacts (the 70% training set of the UCI Bank Marketing data). '
+           'Call duration is not used, because it is known only after the call.')
+with st.sidebar:
+    st.header('About the model')
+    st.markdown(f"""
+* **Design:** stratified 70 : 15 : 15 split into training, validation and test sets.
+* **Model:** random forest with class weighting, chosen on the validation set.
+* **Call threshold:** score ≥ **{THR:.3f}** (maximises F1 on the validation set).
+* **Score:** 0 to 1; higher means more likely to subscribe. It ranks clients and is **not** a calibrated probability.
+* **Locked test set:** PR-AUC 0.496, ROC-AUC 0.815; calling the top 20% reaches 66.5% of subscribers.
+""")
+    st.caption('Prototype for a PhD course project (Advanced Data Management and Analytics, AAU). Ongoing work.')
 
+tab1, tab2, tab3 = st.tabs(['Predict one client', 'Rank a client list', 'Model performance'])
+
+# ---------------------------------------------------------------- tab 1
 with tab1:
-    with st.form("client"):
+    with st.form('client'):
         c1, c2, c3 = st.columns(3)
         v = {}
         with c1:
-            st.subheader("Client")
-            v["age"] = st.number_input(LABELS["age"], 17, 98, 40)
-            for c in ["job", "marital", "education", "default", "housing", "loan"]:
-                v[c] = st.selectbox(LABELS[c], sorted(X_ref[c].unique()))
+            st.subheader('Client')
+            v['age'] = st.number_input(LABELS['age'], 17, 98, 40)
+            for c in ['job', 'marital', 'education', 'default', 'housing', 'loan']:
+                opts = sorted(X_ref[c].unique())
+                v[c] = st.selectbox(LABELS[c], opts, index=opts.index('no') if 'no' in opts else 0)
         with c2:
-            st.subheader("Campaign")
-            for c in ["contact", "month", "day_of_week"]:
+            st.subheader('Campaign')
+            for c in ['contact', 'month', 'day_of_week']:
                 v[c] = st.selectbox(LABELS[c], sorted(X_ref[c].unique()))
-            v["campaign"] = st.number_input(LABELS["campaign"], 1, 60, 1)
-            v["previous"] = st.number_input(LABELS["previous"], 0, 10, 0)
-            v["poutcome"] = st.selectbox(LABELS["poutcome"], ["nonexistent", "failure", "success"])
-            never = st.checkbox("Never contacted in a previous campaign", value=True)
-            v["pdays"] = -1 if never else st.number_input(LABELS["pdays"], 0, 30, 6)
-            v["prev_contacted"] = 0 if never else 1
+            v['campaign'] = st.number_input(LABELS['campaign'], 1, 60, 1)
+            v['previous'] = st.number_input(LABELS['previous'], 0, 10, 0)
+            v['poutcome'] = st.selectbox(LABELS['poutcome'], ['nonexistent', 'failure', 'success'])
+            never = st.checkbox('Never contacted in a previous campaign', value=True)
+            days = st.number_input(LABELS['pdays'] + ' (used only if the box above is unticked)', 0, 30, 6)
         with c3:
-            st.subheader("Economic context")
-            st.caption("Defaults are the training-data medians; set them to current values.")
-            for c in ["emp.var.rate", "cons.price.idx", "cons.conf.idx", "euribor3m", "nr.employed"]:
-                v[c] = st.number_input(LABELS[c], value=float(X_ref[c].median()), format="%.3f")
-        go = st.form_submit_button("Predict", type="primary")
-    if go:
-        row = pd.DataFrame([v])[CATEGORICAL + NUMERIC]
-        p = float(scores(model, row)[0])
-        pct = 100 * np.searchsorted(ref_scores, p) / len(ref_scores)
+            st.subheader('Economy at the time of the call')
+            for c in ECON:
+                v[c] = st.number_input(LABELS[c], value=float(X_ref[c].median()), format='%.3f')
+            st.caption('Defaults are the medians of the training period; enter the current values.')
+        submitted = st.form_submit_button('Predict', type='primary')
+
+    if submitted:
+        v['pdays'], v['prev_contacted'] = (-1, 0) if never else (int(days), 1)
+        row = pd.DataFrame([v])[INPUTS]
+        s = float(scores(MODEL, row)[0])
+        top = top_percent(s, REF_SCORES)
         m1, m2, m3 = st.columns(3)
-        m1.metric("Subscription score", f"{p:.2f}", help="Random-forest score from 0 to 1 (trained with class weights): higher means more likely to subscribe. It is a ranking score, not a calibrated probability.")
-        m2.metric("Recommendation", "Call" if p >= THR else "Low priority", help=f"Call when the score is at least {THR:.3f} (threshold chosen on the validation set to maximise F1)")
-        m3.metric("Ranking among past clients", f"Top {max(100 - pct, 1):.0f}%")
-        import matplotlib.pyplot as plt
-        contrib = explain(row).head(8).rename(index=LABELS).iloc[::-1]
-        st.markdown("**Main factors behind this prediction** (SHAP: change in the score)")
-        fig, ax = plt.subplots(figsize=(8, 3.4))
-        ax.barh(contrib.index, contrib.values, color=["#1F6F8B" if v > 0 else "#B5651D" for v in contrib.values])
-        ax.axvline(0, color="black", lw=0.8)
-        ax.set_xlabel("Raises (blue) or lowers (orange) the subscription score")
-        ax.spines[["top", "right"]].set_visible(False)
+        m1.metric('Subscription score', f'{s:.2f}', help='Random-forest score from 0 to 1 (trained with class weights): higher means '
+                  'more likely to subscribe. It is a ranking score, not a calibrated probability.')
+        m2.metric('Recommendation', 'Call' if s >= THR else 'Low priority',
+                  help=f'Call when the score is at least {THR:.3f} (threshold chosen on the validation set to maximise F1).')
+        m3.metric('Ranking among past clients', f'Top {top:.0f}%')
+
+        contrib = explain(row).sort_values(key=np.abs, ascending=False).head(8)[::-1]
+        fig, ax = plt.subplots(figsize=(7, 3.6))
+        ax.barh([LABELS.get(i, i) for i in contrib.index], contrib.values, color=['#1F6F8B' if x > 0 else '#B5651D' for x in contrib.values])
+        ax.axvline(0, color='black', lw=0.8)
+        ax.set_xlabel('Effect on the score (SHAP)')
+        ax.set_title('Main reasons for this score: blue raises it, orange lowers it', fontsize=11)
+        ax.spines[['top', 'right']].set_visible(False)
         plt.tight_layout()
         st.pyplot(fig)
 
-with tab2:
-    st.write("Upload a CSV with the same columns as the UCI file (any `y` or `duration` column is ignored). "
-             "Clients are ranked by subscription score so the campaign can call the most promising first.")
-    up = st.file_uploader("Client list (CSV, comma or semicolon separated)", type="csv")
-    if up is not None:
-        df = pd.read_csv(up, sep=None, engine="python")
-        if "prev_contacted" not in df:
-            df["prev_contacted"] = (df["pdays"] != 999).astype(int)
-            df.loc[df["pdays"] == 999, "pdays"] = -1
-        missing = [c for c in CATEGORICAL + NUMERIC if c not in df]
-        if missing:
-            st.error(f"Missing columns: {', '.join(missing)}")
-        else:
-            df["score"] = scores(model, df[CATEGORICAL + NUMERIC])
-            df["priority"] = np.where(df["score"] >= THR, "Call", "Low priority")
-            df = df.sort_values("score", ascending=False).reset_index(drop=True)
-            share = st.slider("Share of the list the campaign can call", 5, 100, 20, 5)
-            k = int(np.ceil(share / 100 * len(df)))
-            st.metric("Clients to call", f"{k:,} of {len(df):,}")
-            if "y" in df:
-                yy = (df["y"].astype(str).str.lower().isin(["yes", "1"])).astype(int)
-                st.metric("Subscribers reached (known outcomes)", f"{yy.iloc[:k].sum():,} of {yy.sum():,} ({yy.iloc[:k].sum() / max(yy.sum(), 1):.1%})")
-            st.dataframe(df.head(k), width="stretch")
-            st.download_button("Download ranked list", df.to_csv(index=False), "ranked_clients.csv", "text/csv")
+        with st.expander('Second opinion from the other two models'):
+            for a in ['LR', 'SVM']:
+                sa = float(scores(models[a], row)[0]); t = meta[a]['threshold']
+                st.write(f"**{NAMES[a]}:** score {sa:.3f} (threshold {t:.3f}) → {'Call' if sa >= t else 'Low priority'}")
 
+# ---------------------------------------------------------------- tab 2
+with tab2:
+    st.markdown('Upload a CSV of clients with the UCI Bank Marketing columns (comma or semicolon separated). '
+                'Clients are ranked by subscription score so the campaign can call from the top. '
+                'A `duration` column, if present, is ignored; a `y` column, if present, is used to show how many subscribers the ranking would reach.')
+    up = st.file_uploader('Client list (CSV)', type='csv')
+    use_sample = st.button('Or use the sample of 500 test clients')
+    raw = None
+    if up is not None:
+        text = up.getvalue().decode('utf-8', errors='replace')
+        raw = pd.read_csv(io.StringIO(text), sep=None, engine='python')
+    elif use_sample:
+        raw = pd.read_csv(ROOT / 'data' / 'sample_clients.csv')
+    if raw is not None:
+        try:
+            df = prepare(raw)
+            df['score'] = scores(MODEL, df)
+            df['recommendation'] = np.where(df['score'] >= THR, 'Call', 'Low priority')
+            df = df.sort_values('score', ascending=False).reset_index(drop=True)
+            df.insert(0, 'rank', range(1, len(df) + 1))
+            n_call = int((df['recommendation'] == 'Call').sum())
+            st.success(f'{len(df):,} clients ranked; {n_call:,} recommended for a call (score ≥ {THR:.3f}).')
+            if 'y' in df.columns:
+                y = df['y'].astype(str).str.strip().str.strip('"').isin(['yes', '1']).astype(int).to_numpy()
+                k = int(np.ceil(0.2 * len(df)))
+                if y.sum() > 0:
+                    st.info(f'Calling the top 20% ({k:,} clients) would reach {y[:k].sum():,} of the {y.sum():,} subscribers '
+                            f'({100 * y[:k].sum() / y.sum():.1f}%); random calling would reach about 20%.')
+            show = ['rank', 'score', 'recommendation'] + [c for c in ['age', 'job', 'contact', 'month', 'poutcome'] if c in df.columns]
+            st.dataframe(df[show].style.format({'score': '{:.3f}'}), width='stretch', height=420)
+            st.download_button('Download the ranked list (CSV)', df.to_csv(index=False).encode('utf-8'), 'ranked_clients.csv', 'text/csv')
+        except Exception as e:
+            st.error(f'Could not score this file: {e}')
+
+# ---------------------------------------------------------------- tab 3
 with tab3:
-    tr = pd.read_csv(RESULTS / "test_results.csv")
-    st.subheader("Performance on the locked test set (15% of the data, 6,177 clients)")
-    st.dataframe(tr[["Model", "PR-AUC", "ROC-AUC", "F1", "Precision", "Recall", "Capture@20%"]].round(3), width="stretch", hide_index=True)
-    for f, cap in [("04_test_curves.png", "ROC, precision–recall and cumulative gains on the test set"),
-                   ("05_shap_summary.png", "What drives the random forest's predictions (SHAP)"),
-                   ("01_rates_by_category.png", "Subscription rate by client and campaign attribute"),
-                   ("01_time_trend.png", "Subscription rate over time and the Euribor rate")]:
-        if (FIGURES / f).exists():
-            st.image(str(FIGURES / f), caption=cap)
+    st.subheader('Performance on the locked test set (15% of the data, 6,177 clients)')
+    res = pd.read_csv(ROOT / 'results' / 'test_results.csv')
+    st.dataframe(res, width='stretch', hide_index=True)
+    st.caption('Thresholds were chosen on the validation set and applied unchanged to the test set. '
+               'No-skill PR-AUC = 0.113 (the subscription rate).')
+    st.image(str(ROOT / 'figures' / 'step7_test_curves.png'), caption='ROC, precision–recall and cumulative gains curves on the test set')
+    st.image(str(ROOT / 'figures' / 'step7_confusion.png'), caption='Confusion matrices at the thresholds chosen on the validation set')
+    st.markdown('**Over time:** models trained only on older calls failed on the newest 15% of calls (ROC-AUC 0.46–0.58); '
+                're-trained with more recent calls they recovered to 0.66–0.69. The model must be re-trained before each campaign.')
